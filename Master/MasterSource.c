@@ -2,12 +2,6 @@
 
 #define LED_PIN     13
 #define SENSOR_PIN  12
-#define LCD_RS_PIN   0     // PB0
-#define LCD_EN_PIN   1     // PB1
-
-// data pins: A0,A1,A4,A5,A6,A7,A10,A11
-#define LCD_DATA_PINS_MASK ((1<<0)|(1<<1)|(1<<4)|(1<<5)|(1<<6)|(1<<7)|(1<<10)|(1<<11))
-
 
 
 volatile uint32_t msTicks = 0;
@@ -83,71 +77,33 @@ static void enter_sleep_blocking(void) {
     GPIOC->ODR &= ~(1U << LED_PIN); // LED ON again
 }
 
-static inline void lcd_enable_pulse(void) {
-    GPIOB->BSRR = (1 << LCD_EN_PIN);          // EN = 1
-    delay_ms(1);                              // enable pulse width ≥ 450ns → 1ms is safe
-    GPIOB->BSRR = (1 << (LCD_EN_PIN + 16));   // EN = 0
+void UART2_init(void) {
+    RCC->APB1ENR |= RCC_APB1ENR_USART2EN; // enable USART2 clock
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;  // enable GPIOA clock
+
+    // PA2=TX, PA3=RX alternate function
+    GPIOA->MODER &= ~((3U<<4) | (3U<<6));
+    GPIOA->MODER |=  ((2U<<4) | (2U<<6));
+    GPIOA->AFR[0] &= ~((0xF<<8) | (0xF<<12));
+    GPIOA->AFR[0] |=  ((7<<8) | (7<<12));
+
+    USART2->BRR = 0x0683; // 9600 baud @16MHz
+    USART2->CR1 |= (1<<2) | (1<<3); // enable RX, TX
+    USART2->CR1 |= (1<<13);          // enable USART
 }
 
-// send command or data
-static void lcd_send(uint8_t val, uint8_t is_data) {
-    if (is_data)
-        GPIOB->BSRR = (1 << LCD_RS_PIN);      // RS=1
-    else
-        GPIOB->BSRR = (1 << (LCD_RS_PIN + 16)); // RS=0
-
-    // clear data bits
-    GPIOA->ODR &= ~LCD_DATA_PINS_MASK;
-
-    // map bits to A0,A1,A4,A5,A6,A7,A10,A11
-    GPIOA->ODR |= ((val & 0x03) << 0) |       // D0–D1 → A0–A1
-                  ((val & 0x3C) << 2) |       // D2–D5 → A4–A7
-                  ((val & 0xC0) << 4);        // D6–D7 → A10–A11
-
-    lcd_enable_pulse();
-    delay_ms(2);  // command settling time
+void UART2_sendChar(char c) {
+    while(!(USART2->SR & (1<<7)));
+    USART2->DR = c;
 }
 
-static inline void lcd_command(uint8_t cmd) { lcd_send(cmd, 0); }
-static inline void lcd_data(uint8_t data)    { lcd_send(data, 1); }
-
-void lcd_clear(void) {
-    lcd_command(0x01);  // clear display
-    delay_ms(2);        // execution time ~1.64ms
+void UART2_sendString(char *str) {
+    while(*str) UART2_sendChar(*str++);
 }
 
-void lcd_set_cursor(uint8_t row, uint8_t col) {
-    uint8_t addr = (row == 0 ? 0x00 : 0x40) + col;
-    lcd_command(0x80 | addr);
-}
-
-void lcd_print(const char *str) {
-    while (*str) lcd_data(*str++);
-}
-
-void lcd_init(void) {
-    // enable GPIOA and GPIOB clocks
-    RCC->AHB1ENR |= (RCC_AHB1ENR_GPIOAEN | RCC_AHB1ENR_GPIOBEN);
-
-    // configure A0,A1,A4,A5,A6,A7,A10,A11 as outputs
-    GPIOA->MODER |= (1<<(0*2)) | (1<<(1*2)) | (1<<(4*2)) | (1<<(5*2)) |
-                    (1<<(6*2)) | (1<<(7*2)) | (1<<(10*2)) | (1<<(11*2));
-
-    // configure PB0, PB1 as outputs
-    GPIOB->MODER |= (1<<(LCD_RS_PIN*2)) | (1<<(LCD_EN_PIN*2));
-
-    delay_ms(20);       // >15ms after VCC rises to 4.5V
-
-    // initialization sequence (8-bit mode)
-    lcd_command(0x38);  // function set: 8-bit, 2 lines, 5x8 font
-    delay_ms(5);
-    lcd_command(0x38);
-    delay_ms(1);
-    lcd_command(0x38);
-
-    lcd_command(0x0C);  // display ON, cursor OFF, blink OFF
-    lcd_clear();
-    lcd_command(0x06);  // entry mode: increment, no shift
+char UART2_receive(void) {
+    while(!(USART2->SR & (1<<5)));
+    return USART2->DR & 0xFF;
 }
 
 int main(void) {
@@ -169,12 +125,6 @@ int main(void) {
 
     // Setup EXTI for PB12
     EXTI_Config();
-
-    lcd_init();
-    lcd_print("Hello World!\n");
-    lcd_set_cursor(1, 0);
-    lcd_print("stm32f4 rocks");
-
 
     while (1) {
         if (!goToSleep) {
