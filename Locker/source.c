@@ -73,12 +73,12 @@ void Servo_Set_Angle(uint8_t angle) {
 }
 
 void Servo_open(void) {
-    Servo_Set_Angle(180);          // Fully open
+    Servo_Set_Angle(90);          // Fully open
     UART2_sendString("Door Opened\r\n");
 }
 
 void Servo_close(void) {
-    Servo_Set_Angle(0);            // Fully closed
+    Servo_Set_Angle(1);            // Fully closed
     UART2_sendString("Door Closed\r\n");
     delay_ms(500);
     UART2_sendString("Locker Occupied\r\n");

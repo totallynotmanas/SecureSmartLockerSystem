@@ -6,12 +6,31 @@
 #define SENSOR_PIN 12      // PB12
 #define PCF8574_ADDR 0x4E  // LCD I2C address
 
+// Keypad rows (input with pull-up)
+#define ROW0 0
+#define ROW1 1
+#define ROW2 4
+#define ROW3 5
+
+// Keypad cols (output)
+#define COL0 6
+#define COL1 7
+#define COL2 8
+#define COL3 11
+
 // ==== GLOBAL VARIABLES ====
 volatile uint32_t msTicks = 0;
 volatile uint32_t inactiveSeconds = 0;
 volatile uint8_t goToSleep = 0;
 volatile uint8_t stableCounter = 0;
 #define STABLE_THRESHOLD 5
+
+char keypad_map[4][4] = {
+    {'1','2','3','A'},
+    {'4','5','6','B'},
+    {'7','8','9','C'},
+    {'*','0','#','D'}
+};
 
 // ==== SYSTICK HANDLER ====
 void SysTick_Handler(void) {
@@ -36,12 +55,32 @@ void delay_ms(uint32_t ms) {
     while ((msTicks - start) < ms) __NOP();
 }
 
+// ==== UART2 INIT ====
+void UART2_init(void) {
+    RCC->APB1ENR |= RCC_APB1ENR_USART2EN; // enable USART2 clock
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;  // enable GPIOA clock
+
+    // PA2=TX, PA3=RX alternate function
+    GPIOA->MODER &= ~((3U<<4) | (3U<<6));
+    GPIOA->MODER |=  ((2U<<4) | (2U<<6));
+    GPIOA->AFR[0] &= ~((0xF<<8) | (0xF<<12));
+    GPIOA->AFR[0] |=  ((7<<8) | (7<<12));
+
+    USART2->BRR = 0x0683; // 9600 baud @16MHz
+    USART2->CR1 |= (1<<2) | (1<<3); // enable RX, TX
+    USART2->CR1 |= (1<<13);          // enable USART
+}
+
+void UART2_sendChar(char c) {
+    while(!(USART2->SR & (1<<7)));
+    USART2->DR = c;
+}
+
 // ==== I2C1 INIT (PB6=SCL, PB7=SDA, AF4, 100kHz) ====
 void I2C1_Init(void) {
     RCC->AHB1ENR |= (1 << 1);  // GPIOB clock
     RCC->APB1ENR |= (1 << 21); // I2C1 clock
-		GPIOB->MODER |= (1<<26);
-		GPIOB->ODR |= (1<<13);
+
     // PB6=SCL, PB7=SDA AF4
     GPIOB->MODER &= ~((3 << 12) | (3 << 14));
     GPIOB->MODER |= ((2 << 12) | (2 << 14));
@@ -96,22 +135,17 @@ void LCD_Send(uint8_t value, uint8_t mode) {
     LCD_SendNibble((value << 4) & 0xF0, mode);
 }
 
-void LCD_Cmd(uint8_t cmd) {
-    LCD_Send(cmd, 0x00);
-}
-
-void LCD_Data(uint8_t data) {
-    LCD_Send(data, 0x01);
-}
+void LCD_Cmd(uint8_t cmd) { LCD_Send(cmd, 0x00); }
+void LCD_Data(uint8_t data) { LCD_Send(data, 0x01); }
 
 void LCD_Init(void) {
     delay_ms(50);
     LCD_Cmd(0x33);
     LCD_Cmd(0x32);
-    LCD_Cmd(0x28); // 2-line 4-bit
-    LCD_Cmd(0x0C); // display ON
-    LCD_Cmd(0x06); // entry mode
-    LCD_Cmd(0x01); // clear
+    LCD_Cmd(0x28);
+    LCD_Cmd(0x0C);
+    LCD_Cmd(0x06);
+    LCD_Cmd(0x01);
     delay_ms(5);
 }
 
@@ -122,6 +156,41 @@ void LCD_SetCursor(uint8_t row, uint8_t col) {
 
 void LCD_Print(char *str) {
     while (*str) LCD_Data(*str++);
+}
+
+// ==== KEYPAD FUNCTIONS ====
+void Keypad_Init(void) {
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
+
+    // Rows input with pull-up
+    GPIOA->MODER &= ~((3<< (ROW0*2)) | (3<< (ROW1*2)) | (3<< (ROW2*2)) | (3<< (ROW3*2)));
+    GPIOA->PUPDR &= ~((3<< (ROW0*2)) | (3<< (ROW1*2)) | (3<< (ROW2*2)) | (3<< (ROW3*2)));
+    GPIOA->PUPDR |=  ((1<< (ROW0*2)) | (1<< (ROW1*2)) | (1<< (ROW2*2)) | (1<< (ROW3*2)));
+
+    // Columns output
+    GPIOA->MODER &= ~((3<< (COL0*2)) | (3<< (COL1*2)) | (3<< (COL2*2)) | (3<< (COL3*2)));
+    GPIOA->MODER |=  ((1<< (COL0*2)) | (1<< (COL1*2)) | (1<< (COL2*2)) | (1<< (COL3*2)));
+}
+
+char Keypad_GetKey(void) {
+    for (int col=0; col<4; col++) {
+        // Set all columns high
+        GPIOA->ODR |= (1<<COL0)|(1<<COL1)|(1<<COL2)|(1<<COL3);
+        // Pull current column low
+        switch(col) {
+            case 0: GPIOA->ODR &= ~(1<<COL0); break;
+            case 1: GPIOA->ODR &= ~(1<<COL1); break;
+            case 2: GPIOA->ODR &= ~(1<<COL2); break;
+            case 3: GPIOA->ODR &= ~(1<<COL3); break;
+        }
+
+        // Scan rows
+        if (!(GPIOA->IDR & (1<<ROW0))) return keypad_map[0][col];
+        if (!(GPIOA->IDR & (1<<ROW1))) return keypad_map[1][col];
+        if (!(GPIOA->IDR & (1<<ROW2))) return keypad_map[2][col];
+        if (!(GPIOA->IDR & (1<<ROW3))) return keypad_map[3][col];
+    }
+    return 0; // no key pressed
 }
 
 // ==== MAIN ====
@@ -135,15 +204,33 @@ int main(void) {
     // SysTick @1ms
     SysTick_Config(16000000UL / 1000UL);
 
-    // Init I2C + LCD
+    // Init peripherals
+    UART2_init();
     I2C1_Init();
     LCD_Init();
+    Keypad_Init();
 
     LCD_SetCursor(0, 0);
     LCD_Print("System Starting...");
     delay_ms(1000);
 
     while (1) {
+        char key = Keypad_GetKey();
+				if (key) {
+						LCD_SetCursor(1, 0); // second line
+						char buf[2] = {key, 0};
+						LCD_Print(buf);
+
+						// Custom UART mapping
+						if (key == 'A') {
+								UART2_sendChar('o');  // send 'o' instead of 'A'
+						} else {
+								UART2_sendChar(key);  // send key as-is
+						}
+
+						delay_ms(200); // simple debounce
+				}
+
         LCD_Cmd(0x01); // clear
         if (!goToSleep) {
             LCD_SetCursor(0, 0);
@@ -154,6 +241,6 @@ int main(void) {
             __WFI();      // wait for interrupt / sleep
             goToSleep = 0;
         }
-        delay_ms(1000);
+        delay_ms(100);
     }
 }
