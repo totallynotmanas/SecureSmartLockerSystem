@@ -87,17 +87,19 @@ char keypad_map[4][4] = {
 // ==== SYSTICK HANDLER ====
 void SysTick_Handler(void) {
     msTicks++;
+    if ((msTicks % 1000) == 0) {
+        // only count inactivity if locked
+        if (!unlocked) {
+            if (!(GPIOB->IDR & (1U << SENSOR_PIN))) {
+                stableCounter++;
+                if (stableCounter >= STABLE_THRESHOLD) inactiveSeconds = 0;
+            } else {
+                stableCounter = 0;
+                inactiveSeconds++;
+            }
 
-    if ((msTicks % 1000) == 0 && !goToSleep) {
-        if (!(GPIOB->IDR & (1U << SENSOR_PIN))) {
-            stableCounter++;
-            if (stableCounter >= STABLE_THRESHOLD) inactiveSeconds = 0;
-        } else {
-            stableCounter = 0;
-            inactiveSeconds++;
+            if (inactiveSeconds >= 60) goToSleep = 1;
         }
-
-        if (inactiveSeconds >= 60) goToSleep = 1;
     }
 }
 
@@ -245,6 +247,15 @@ char Keypad_GetKey(void) {
     return 0; // no key pressed
 }
 
+// EXTI interrupt for PB12
+void EXTI15_10_IRQHandler(void) {
+    if (EXTI->PR & (1 << 12)) {   // check pending
+        EXTI->PR |= (1 << 12);    // clear pending
+        goToSleep = 0;            // wake up
+        inactiveSeconds = 0;
+    }
+}
+
 // ==== MAIN ====
 int main(void) {
     // Enable GPIOB for sensor
@@ -359,12 +370,13 @@ int main(void) {
                 }
             }
         } else {
-            LCD_Cmd(0x01);
-            LCD_SetCursor(0,0);
-            LCD_Print("SLEEP MODE");
-            __WFI();
-            goToSleep = 0;
-            unlocked = 0; // require password after sleep
+            if (goToSleep) {
+                LCD_Cmd(0x01);
+                LCD_SetCursor(0,0);
+                LCD_Print("SLEEP MODE");
+                while(goToSleep) __WFI();  // wait until EXTI wakes
+                unlocked = 0; // require password after sleep
+            }
         }
 
         delay_ms(100);
