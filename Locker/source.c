@@ -68,7 +68,7 @@ void Servo_init(void) {
 }
 
 void Servo_Set_Angle(uint8_t angle) {
-    uint16_t pulse = 50 + ((angle * 200) / 180); // 0°–180° -> 50–250 ticks
+    uint16_t pulse = 50 + ((angle * 200) / 180); // 0ï¿½ï¿½180ï¿½ -> 50ï¿½250 ticks
     TIM4->CCR1 = pulse;
 }
 
@@ -90,6 +90,72 @@ void Button_init(void) {
     GPIOA->MODER &= ~(3U << 8);         // PA4 input
 }
 
+// ----------- TEMP/HUMIDITY ---------
+void DHT11_init(void) {
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN; // Enable GPIOA clock
+}
+
+#define DHT11_PORT GPIOA
+#define DHT11_PIN  0
+
+void DHT11_SetPinOutput(void) {
+    DHT11_PORT->MODER &= ~(3U << (DHT11_PIN * 2));
+    DHT11_PORT->MODER |=  (1U << (DHT11_PIN * 2)); // Output
+}
+
+void DHT11_SetPinInput(void) {
+    DHT11_PORT->MODER &= ~(3U << (DHT11_PIN * 2)); // Input
+}
+
+uint8_t DHT11_Read(uint8_t *temperature, uint8_t *humidity) {
+    uint8_t data[5] = {0};
+
+    // --- Start signal ---
+    DHT11_SetPinOutput();
+    DHT11_PORT->BSRR = (1U << (DHT11_PIN + 16)); // Pull LOW
+    delay_ms(18);
+    DHT11_PORT->BSRR = (1U << DHT11_PIN);        // Pull HIGH
+    for (volatile int i = 0; i < 40; i++);       // Wait 20â€“40us
+    DHT11_SetPinInput();
+
+    // --- Wait for DHT11 response ---
+    uint32_t timeout = 0;
+    while ((DHT11_PORT->IDR & (1U << DHT11_PIN))) if (timeout++ > 10000) return 0;
+    timeout = 0;
+    while (!(DHT11_PORT->IDR & (1U << DHT11_PIN))) if (timeout++ > 10000) return 0;
+    timeout = 0;
+    while ((DHT11_PORT->IDR & (1U << DHT11_PIN))) if (timeout++ > 10000) return 0;
+
+    // --- Read 40 bits (5 bytes) ---
+    for (int j = 0; j < 5; j++) {
+        for (int i = 0; i < 8; i++) {
+            // Wait for LOW
+            timeout = 0;
+            while (!(DHT11_PORT->IDR & (1U << DHT11_PIN))) if (timeout++ > 10000) return 0;
+
+            // Measure length of HIGH
+            uint32_t count = 0;
+            while ((DHT11_PORT->IDR & (1U << DHT11_PIN))) {
+                count++;
+                if (count > 10000) return 0;
+            }
+
+            // DHT11: >50us HIGH = 1, ~26-28us HIGH = 0
+            data[j] <<= 1;
+            if (count > 40) data[j] |= 1;
+        }
+    }
+
+    // --- Verify checksum ---
+    if (data[4] == (uint8_t)(data[0] + data[1] + data[2] + data[3])) {
+        *humidity = data[0];
+        *temperature = data[2];
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
 // ---------- MAIN ----------
 int main(void) {
     UART2_init();
@@ -97,19 +163,36 @@ int main(void) {
     Button_init();
     UART2_sendString("UART Door Control Ready\r\n");
     Servo_open();
+    
+    uint8_t temp, hum;
 
     while(1) {
-        // --- UART input (open) ---
+        // --- UART command ---
         if(USART2->SR & (1U << 5)) {
             char c = UART2_receive();
-            if(c != '\0') Servo_open();
+
+            if(c == 'O') {
+                Servo_open();
+            }
+            else if(c == 'C') {
+                Servo_close();
+            }
+            else if(c == 'T') {
+                if(DHT11_Read(&temp, &hum)) {
+                    char msg[32];
+                    sprintf(msg, "T:%d;H:%d\r\n", temp, hum);
+                    UART2_sendString(msg);
+                } else {
+                    UART2_sendString("T:-1;H:-1\r\n");  // -1 signals read error
+                }
+            }
         }
 
         // --- Button press (close) ---
-        if(GPIOA->IDR & (1U << 4)) {     // PA4
-            delay_ms(200);               // Debounce
+        if(GPIOA->IDR & (1U << 4)) {
+            delay_ms(200);
             Servo_close();
-            while(GPIOA->IDR & (1U << 4)); // Wait for release
+            while(GPIOA->IDR & (1U << 4));
         }
     }
 }
