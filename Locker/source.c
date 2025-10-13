@@ -96,7 +96,7 @@ int main(void) {
     Servo_init();
     Button_init();
     UART2_sendString("UART Door Control Ready\r\n");
-    Servo_open();
+    Servo_close();
 
     while(1) {
         // --- UART input (open) ---

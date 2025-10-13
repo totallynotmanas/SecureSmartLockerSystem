@@ -27,10 +27,10 @@ Section Cross References
     source.o(.text.main) refers to source.o(.text.Button_init) for Button_init
     source.o(.text.main) refers to source.o(.rodata.str1.1) for .L.str.3
     source.o(.text.main) refers to source.o(.text.UART2_sendString) for UART2_sendString
-    source.o(.text.main) refers to source.o(.text.Servo_open) for Servo_open
-    source.o(.text.main) refers to source.o(.text.UART2_receive) for UART2_receive
-    source.o(.text.main) refers to source.o(.text.delay_ms) for delay_ms
     source.o(.text.main) refers to source.o(.text.Servo_close) for Servo_close
+    source.o(.text.main) refers to source.o(.text.UART2_receive) for UART2_receive
+    source.o(.text.main) refers to source.o(.text.Servo_open) for Servo_open
+    source.o(.text.main) refers to source.o(.text.delay_ms) for delay_ms
     source.o(.ARM.exidx.text.main) refers to source.o(.text.main) for [Anonymous Symbol]
     startup_stm32f401xc.o(STACK) refers (Special) to heapauxi.o(.text) for __use_two_region_memory
     startup_stm32f401xc.o(HEAP) refers (Special) to heapauxi.o(.text) for __use_two_region_memory

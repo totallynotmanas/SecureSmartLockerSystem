@@ -40,7 +40,8 @@ void delay_ms(uint32_t ms) {
 void I2C1_Init(void) {
     RCC->AHB1ENR |= (1 << 1);  // GPIOB clock
     RCC->APB1ENR |= (1 << 21); // I2C1 clock
-
+		GPIOB->MODER |= (1<<26);
+		GPIOB->ODR |= (1<<13);
     // PB6=SCL, PB7=SDA AF4
     GPIOB->MODER &= ~((3 << 12) | (3 << 14));
     GPIOB->MODER |= ((2 << 12) | (2 << 14));
