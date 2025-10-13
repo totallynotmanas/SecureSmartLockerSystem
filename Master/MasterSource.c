@@ -25,6 +25,58 @@ volatile uint8_t goToSleep = 0;
 volatile uint8_t stableCounter = 0;
 #define STABLE_THRESHOLD 5
 
+#define MAX_LEN 8
+char password[MAX_LEN];    // stored password
+uint8_t passwordSet = 0;   // 0 = no password set yet
+char entered[MAX_LEN];     // current entry buffer
+uint8_t pos = 0;
+uint8_t unlocked = 0;      // 1 when unlocked
+
+void ClearEntry(void) {
+    memset(entered, 0, sizeof(entered));
+    pos = 0;
+}
+
+void Prompt_SetPassword(void) {
+    LCD_Cmd(0x01);
+    LCD_SetCursor(0,0);
+    LCD_Print("Set Password:");
+    LCD_SetCursor(1,0);
+    ClearEntry();
+}
+
+void Prompt_EnterPassword(void) {
+    LCD_Cmd(0x01);
+    LCD_SetCursor(0,0);
+    LCD_Print("Enter Password:");
+    LCD_SetCursor(1,0);
+    ClearEntry();
+}
+
+// Get password from keypad until '#' pressed. '*' clears entry.
+void GetPasswordFromKeypad(char *out_buf) {
+    ClearEntry();
+    while (1) {
+        char key = Keypad_GetKey();
+        if (key) {
+            if (key == '*') {
+                ClearEntry();
+                LCD_Cmd(0x01);
+                delay_ms(250);
+            } else if (key == '#') {
+                entered[pos] = '\0';
+                strcpy(out_buf, entered);
+                delay_ms(200);
+                return;
+            } else if (pos < MAX_LEN-1 && key >= '0' && key <= '9') {
+                entered[pos++] = key;
+                LCD_Data('*');
+            }
+            delay_ms(200);
+        }
+    }
+}
+
 char keypad_map[4][4] = {
     {'1','2','3','A'},
     {'4','5','6','B'},
@@ -214,33 +266,108 @@ int main(void) {
     LCD_Print("System Starting...");
     delay_ms(1000);
 
-    while (1) {
-        char key = Keypad_GetKey();
-				if (key) {
-						LCD_SetCursor(1, 0); // second line
-						char buf[2] = {key, 0};
-						LCD_Print(buf);
-
-						// Custom UART mapping
-						if (key == 'A') {
-								UART2_sendChar('o');  // send 'o' instead of 'A'
-						} else {
-								UART2_sendChar(key);  // send key as-is
-						}
-
-						delay_ms(200); // simple debounce
-				}
-
-        LCD_Cmd(0x01); // clear
-        if (!goToSleep) {
-            LCD_SetCursor(0, 0);
-            LCD_Print("Status: ACTIVE");
-        } else {
-            LCD_SetCursor(0, 0);
-            LCD_Print("SLEEP MODE");
-            __WFI();      // wait for interrupt / sleep
-            goToSleep = 0;
-        }
-        delay_ms(100);
+    // On startup, force password set if not yet set
+    if (!passwordSet) {
+        Prompt_SetPassword();
+        GetPasswordFromKeypad(password);
+        passwordSet = 1;
+        LCD_Cmd(0x01);
+        LCD_SetCursor(0,0);
+        LCD_Print("Saved");
+        delay_ms(800);
     }
+
+    while (1) {
+        if (!goToSleep) {
+            if (!unlocked) {
+                Prompt_EnterPassword();
+                GetPasswordFromKeypad(entered);
+
+                if (passwordSet && strcmp(entered, password) == 0) {
+                    UART2_sendChar('O');   // correct password
+                    unlocked = 1;
+                    LCD_Cmd(0x01);
+                    LCD_SetCursor(0,0);
+                    LCD_Print("Access Granted");
+                    delay_ms(1000);
+                } else {
+                    ClearEntry(); // wrong password does nothing
+                }
+            } else {
+                // unlocked state
+                LCD_Cmd(0x01);
+                LCD_SetCursor(0,0);
+                LCD_Print("UNLOCKED");
+                LCD_SetCursor(1,0);
+                LCD_Print("D=Reset  *=Clear");
+
+                char key = Keypad_GetKey();
+                if (key) {
+                    if (key == 'D') {
+                        // reset password (requires current)
+                        LCD_Cmd(0x01);
+                        LCD_SetCursor(0,0);
+                        LCD_Print("Enter Current:");
+                        LCD_SetCursor(1,0);
+                        GetPasswordFromKeypad(entered);
+                        if (strcmp(entered, password) == 0) {
+                            LCD_Cmd(0x01);
+                            LCD_SetCursor(0,0);
+                            LCD_Print("New Password:");
+                            LCD_SetCursor(1,0);
+                            GetPasswordFromKeypad(password); // overwrite
+                            LCD_Cmd(0x01);
+                            LCD_SetCursor(0,0);
+                            LCD_Print("Pass Changed");
+                            delay_ms(1000);
+                        } else {
+                            LCD_Cmd(0x01);
+                            LCD_SetCursor(0,0);
+                            LCD_Print("Wrong Current");
+                            delay_ms(1000);
+                        }
+                    } else if (key == 'C') {
+                        UART2_sendChar('C');   // close locker
+                        unlocked = 0;          // go back to locked state
+                        LCD_Cmd(0x01);
+                        LCD_SetCursor(0,0);
+                        LCD_Print("LOCKED");
+                        delay_ms(800);
+                    } else if (key == 'A') {
+                        UART2_sendChar('T');   // request temp/humidity
+
+                        // receive response string from locker
+                        char buf[16];
+                        int i = 0;
+                        while (i < 15) {
+                            while (!(USART2->SR & (1<<5)));  // wait RXNE
+                            char c = USART2->DR;
+                            if (c == '\n' || c == '\r') break; // end of response
+                            buf[i++] = c;
+                        }
+                        buf[i] = '\0';
+
+                        // display on LCD
+                        LCD_Cmd(0x01);
+                        LCD_SetCursor(0,0);
+                        LCD_Print(buf);
+
+                        delay_ms(1000);
+                    }
+
+                    delay_ms(200);
+                }
+            }
+        } else {
+            LCD_Cmd(0x01);
+            LCD_SetCursor(0,0);
+            LCD_Print("SLEEP MODE");
+            __WFI();
+            goToSleep = 0;
+            unlocked = 0; // require password after sleep
+        }
+
+        delay_ms(100);
 }
+}
+
